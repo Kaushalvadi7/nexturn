@@ -14,6 +14,12 @@ const getFilesFromRequest = (req: Request) => {
     return files;
 };
 
+// Customer files are private, so admins get a temporary download link.
+const withFileUrl = async (image: { toJSON: () => any }) => {
+    const plain = image.toJSON();
+    return { ...plain, image_url: await imageService.getFileUrl(plain.image_url) };
+};
+
 const createInquiry = async (req: Request, res: Response, next: NextFunction) => {
     const transaction = await db.transaction();
     try {
@@ -58,10 +64,7 @@ const createInquiry = async (req: Request, res: Response, next: NextFunction) =>
 
         const files = getFilesFromRequest(req);
         if (files.length > 0) {
-            const uploaded =
-                files.length === 1
-                    ? [await imageService.uploadImage(files[0].path)]
-                    : await imageService.uploadImages(files.map(file => file.path));
+            const uploaded = await imageService.uploadPrivateFiles(files.map(file => file.path));
 
             const imageRows = uploaded.map((item, index) => ({
                 entity_type: "inquiry" as const,
@@ -112,8 +115,8 @@ const getAllInquiries = async (_req: Request, res: Response, next: NextFunction)
         const inquiryIds = inquiries.map(item => item.id);
 
         const images = await inquiryRepository.findImagesByInquiryIds(inquiryIds);
-        const imagesByInquiryId = images.reduce<Record<number, any[]>>((acc, img) => {
-            const plain = img.toJSON();
+        const plainImages = await Promise.all(images.map(withFileUrl));
+        const imagesByInquiryId = plainImages.reduce<Record<number, any[]>>((acc, plain) => {
             const entityId = plain.entity_id as number;
             if (!acc[entityId]) acc[entityId] = [];
             acc[entityId].push(plain);
@@ -155,7 +158,7 @@ const getInquiryById = async (req: Request, res: Response, next: NextFunction) =
         return res.status(200).json({
             data: {
                 ...inquiry.toJSON(),
-                images: images.map(img => img.toJSON()),
+                images: await Promise.all(images.map(withFileUrl)),
             },
         });
     } catch (error) {
